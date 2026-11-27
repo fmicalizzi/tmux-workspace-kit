@@ -1,0 +1,7 @@
+[Unit]
+Description=Guarded tmux workspace autosave
+
+[Service]
+Type=oneshot
+# Runs the save inside the tmux server; fails harmlessly if none is running.
+ExecStart=/bin/sh -lc 'tmux run-shell "$HOME/.local/bin/tmux-safe-save quiet all" || true'

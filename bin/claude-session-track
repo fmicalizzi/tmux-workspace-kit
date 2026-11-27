@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# claude-session-track — Claude Code SessionStart hook.
+# Records each Claude process's session id by PID so the save strategy can
+# restore it with `claude --resume <id>`. Plain `--continue` resumes "the latest
+# in this folder", which collides when two Claude panes share a directory.
+#
+# Reads JSON on stdin ({session_id, cwd, …}); writes
+#   ~/.local/state/tmux-assistant-resurrect/claude-<PID>.json
+# Always exits 0 and prints nothing: a SessionStart hook must not block or pollute context.
+
+RTDIR="${XDG_STATE_HOME:-$HOME/.local/state}/tmux-assistant-resurrect"
+mkdir -p "$RTDIR" 2>/dev/null
+
+input=$(cat)
+sid=$(printf '%s' "$input" | python3 -c 'import json,sys
+try: print(json.load(sys.stdin).get("session_id",""))
+except Exception: pass' 2>/dev/null)
+cwd=$(printf '%s' "$input" | python3 -c 'import json,sys
+try: print(json.load(sys.stdin).get("cwd",""))
+except Exception: pass' 2>/dev/null)
+[ -z "$sid" ] && exit 0
+[ -z "$cwd" ] && cwd="$PWD"
+
+# The claude PID is the ancestor whose parent is a shell (the pane's shell).
+find_claude_pid() {
+  local pid=$PPID ppid pcomm guard=0
+  while [ "${pid:-1}" -gt 1 ] && [ "$guard" -lt 20 ]; do
+    ppid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+    pcomm=$(ps -o comm= -p "$ppid" 2>/dev/null)
+    case "$pcomm" in
+      *zsh|*bash|*/sh|sh|-zsh|-bash|login|*fish) echo "$pid"; return;;
+    esac
+    [ -z "$ppid" ] && break
+    pid=$ppid; guard=$((guard + 1))
+  done
+  echo "$PPID"
+}
+cpid=$(find_claude_pid)
+
+python3 - "$sid" "$cwd" "$cpid" > "$RTDIR/claude-$cpid.json" 2>/dev/null <<'PY'
+import json, sys
+print(json.dumps({"session_id": sys.argv[1], "cwd": sys.argv[2], "pid": int(sys.argv[3])}))
+PY
+
+# Housekeeping: drop records of dead PIDs.
+for f in "$RTDIR"/claude-*.json; do
+  [ -e "$f" ] || continue
+  p=${f##*/claude-}; p=${p%.json}
+  kill -0 "$p" 2>/dev/null || rm -f "$f" 2>/dev/null
+done
+exit 0

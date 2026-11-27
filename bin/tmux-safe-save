@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# tmux-safe-save — guarded wrapper around tmux-persist's save.sh.
+#
+# Problem: autosave hooks that call save.sh directly can overwrite the good
+# "<session>_last" snapshot with a broken one when the live session is incomplete
+# (e.g. after a heavy boot that fell back to a minimal layout).
+#
+# Protections:
+#  1. Anti-regression: skip saving if the live session has materially fewer panes
+#     than the last snapshot.
+#  2. Post-save validation: if the new snapshot looks broken, roll back to the
+#     previous target and delete the broken file.
+#  3. Golden copy: healthy snapshots also refresh a copy outside the plugin dir.
+#
+# Usage: tmux-safe-save [args…]   (passed through to save.sh, e.g. "quiet all")
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/tmux-workspace"
+[ -f "$CONF/workspace.env" ] && . "$CONF/workspace.env"
+
+SESSION="${WORKSPACE_SESSION:-work}"
+STATE_DIR="${WORKSPACE_STATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/tmux/resurrect}"
+GOLDEN="${WORKSPACE_GOLDEN:-${XDG_DATA_HOME:-$HOME/.local/share}/tmux/workspace-golden.tgz}"
+PLUGIN_SAVE="${PERSIST_PLUGIN_DIR:-$HOME/.tmux/plugins/tmux-persist}/scripts/save.sh"
+LOG="${XDG_DATA_HOME:-$HOME/.local/share}/tmux/safe-save.log"
+MIN_HEALTHY="${WORKSPACE_MIN_HEALTHY:-8}"
+TOLERANCE="${WORKSPACE_TOLERANCE:-2}"
+LAST="$STATE_DIR/${SESSION}_last"
+
+mkdir -p "$(dirname "$LOG")" "$(dirname "$GOLDEN")" 2>/dev/null
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG" 2>/dev/null; }
+count_live() { tmux list-panes -s -t "$SESSION" 2>/dev/null | wc -l | tr -d ' '; }
+
+# Pane count inside a snapshot (counts "pane" lines of its layout file).
+count_snapshot() {
+  local tgz="$1" tmp n
+  [ -f "$tgz" ] || { echo 0; return; }
+  tmp=$(mktemp -d) || { echo 0; return; }
+  tar xzf "$tgz" -C "$tmp" 2>/dev/null
+  n=$(grep -c '^pane' "$tmp/layout" 2>/dev/null)
+  rm -rf "$tmp"
+  echo "${n:-0}"
+}
+
+if tmux has-session -t "$SESSION" 2>/dev/null; then
+  live=$(count_live); prev=$(count_snapshot "$LAST")
+  if [ "${prev:-0}" -gt "$MIN_HEALTHY" ] && [ "${live:-0}" -lt $((prev - TOLERANCE)) ]; then
+    log "SKIP: live=$live < snapshot=$prev (protecting ${SESSION}_last)"
+    exit 0
+  fi
+fi
+
+prev_target=$(readlink "$LAST" 2>/dev/null)
+"$PLUGIN_SAVE" "$@"; rc=$?
+
+if tmux has-session -t "$SESSION" 2>/dev/null; then
+  now=$(count_snapshot "$LAST")
+  if [ "${now:-0}" -ge "$MIN_HEALTHY" ]; then
+    cp -pL "$LAST" "$GOLDEN" 2>/dev/null && log "OK: save rc=$rc, golden refreshed ($now panes)"
+  else
+    new_target=$(readlink "$LAST" 2>/dev/null)
+    if [ -n "$prev_target" ] && [ -f "$STATE_DIR/$prev_target" ]; then
+      ln -sf "$prev_target" "$LAST"
+      [ -n "$new_target" ] && [ "$new_target" != "$prev_target" ] && rm -f "$STATE_DIR/$new_target" 2>/dev/null
+      log "ROLLBACK: save rc=$rc produced $now panes; restored -> $prev_target"
+    else
+      log "WARN: save rc=$rc produced $now panes and no previous target to roll back to"
+    fi
+  fi
+fi
+exit $rc

@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# tmux-persist-claude-strategy — save_command_strategy for tmux-persist.
+#
+# Behaves like the stock `ps` strategy (prints the command of the pane shell's
+# direct child) EXCEPT for a bare `claude`/`claude --continue`: if a record
+# written by claude-session-track exists for that PID, it prints
+# `claude --resume <session_id>` so every pane restores to ITS OWN conversation.
+#
+# Args: $1 = PANE_PID (pid of the pane's shell, as passed by save.sh).
+
+PANE_PID="$1"
+RTDIR="${XDG_STATE_HOME:-$HOME/.local/state}/tmux-assistant-resurrect"
+[ -z "$PANE_PID" ] && exit 0
+
+line=$(ps -axo "ppid,pid,args" | sed 's/^ *//' | awk -v p="$PANE_PID" '$1==p {print; exit}')
+[ -z "$line" ] && exit 0
+childpid=$(printf '%s' "$line" | awk '{print $2}')
+args=$(printf '%s' "$line" | sed -E 's/^ *[0-9]+ +[0-9]+ +//')
+
+case "$args" in
+  claude|claude\ *)
+    # An explicit --resume already pins the conversation: respect it.
+    case " $args " in
+      *" --resume "*|*" --resume="*|*" -r "*) printf '%s\n' "$args"; exit 0;;
+    esac
+    f="$RTDIR/claude-$childpid.json"
+    if [ -f "$f" ]; then
+      sid=$(python3 -c 'import json,sys
+try: print(json.load(open(sys.argv[1])).get("session_id",""))
+except Exception: pass' "$f" 2>/dev/null)
+      [ -n "$sid" ] && { printf 'claude --resume %s\n' "$sid"; exit 0; }
+    fi
+    printf '%s\n' "$args";;
+  *) printf '%s\n' "$args";;
+esac
+exit 0
