@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# tmux-resurrect-safe-save — guarded wrapper around tmux-resurrect's save.sh.
+#
+# Protections:
+#  1. Anti-regression: skip saving if the last snapshot has more than
+#     WORKSPACE_MIN_HEALTHY panes and the live server has materially fewer.
+#  2. Post-save validation: if the new snapshot has 0 panes, or regresses sharply
+#     from a healthy previous snapshot, restore `last` to the previous target and
+#     delete the broken file. Legitimately small snapshots are kept.
+#  3. Golden copy: snapshots with >= MIN_HEALTHY panes refresh a copy outside
+#     @resurrect-dir.
+#
+# Usage: tmux-resurrect-safe-save [args...]   (passed through to save.sh)
+
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/tmux-workspace"
+[ -f "$CONF/workspace.env" ] && . "$CONF/workspace.env"
+
+TMUX_CMD="${TMUX_CMD:-tmux}"
+MIN_HEALTHY="${WORKSPACE_MIN_HEALTHY:-8}"
+TOLERANCE="${WORKSPACE_TOLERANCE:-2}"
+LOG="${XDG_DATA_HOME:-$HOME/.local/share}/tmux/resurrect-safe-save.log"
+GOLDEN="${WORKSPACE_GOLDEN_RESURRECT:-${XDG_DATA_HOME:-$HOME/.local/share}/tmux/resurrect-golden.txt}"
+SAVE="${RESURRECT_SAVE:-$HOME/.tmux/plugins/tmux-resurrect/scripts/save.sh}"
+TAB=$'\t'
+
+expand_path() {
+  case "$1" in
+    "~") printf '%s\n' "$HOME" ;;
+    "~/"*) printf '%s\n' "$HOME/${1#\~/}" ;;
+    '$HOME') printf '%s\n' "$HOME" ;;
+    '$HOME/'*) printf '%s\n' "$HOME/${1#\$HOME/}" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+if [ -n "${RESURRECT_DIR:-}" ]; then
+  DIR="$(expand_path "$RESURRECT_DIR")"
+else
+  DIR="$($TMUX_CMD show-option -gqv @resurrect-dir 2>/dev/null)"
+  [ -n "$DIR" ] || DIR="~/.tmux/resurrect"
+  DIR="$(expand_path "$DIR")"
+fi
+LAST="$DIR/last"
+GOLDEN="$(expand_path "$GOLDEN")"
+
+mkdir -p "$(dirname "$LOG")" "$(dirname "$GOLDEN")" 2>/dev/null
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG" 2>/dev/null; }
+
+# File the `last` symlink currently points to (or nothing).
+last_file() {
+  local t
+  [ -e "$LAST" ] || return 0
+  t=$(readlink "$LAST" 2>/dev/null)
+  if [ -z "$t" ]; then
+    printf '%s\n' "$LAST"
+  elif [ "${t#/}" != "$t" ]; then
+    printf '%s\n' "$t"
+  else
+    printf '%s/%s\n' "$DIR" "$t"
+  fi
+}
+
+# Pane count inside a resurrect snapshot ("pane<TAB>..." lines).
+count_panes_file() {
+  local f="$1" n
+  [ -n "$f" ] && [ -f "$f" ] || { echo 0; return; }
+  n=$(grep -c "^pane$TAB" "$f" 2>/dev/null)
+  echo "${n:-0}"
+}
+
+prev_target=$(readlink "$LAST" 2>/dev/null)
+prev=$(count_panes_file "$(last_file)")
+live=$($TMUX_CMD list-panes -a 2>/dev/null | wc -l | tr -d ' ')
+
+if [ "${prev:-0}" -gt "$MIN_HEALTHY" ] && [ "${live:-0}" -lt $((prev - TOLERANCE)) ]; then
+  log "SKIP: live=$live < snapshot=$prev (protecting last)"
+  exit 0
+fi
+
+"$SAVE" "$@"; rc=$?
+
+now=$(count_panes_file "$(last_file)")
+if [ "${now:-0}" -ge "$MIN_HEALTHY" ]; then
+  cp -pL "$LAST" "$GOLDEN" 2>/dev/null && log "OK: save rc=$rc, golden refreshed ($now panes)"
+elif [ "${now:-0}" -eq 0 ] || { [ "${prev:-0}" -gt "$MIN_HEALTHY" ] && [ "${now:-0}" -lt $((prev - TOLERANCE)) ]; }; then
+  new_target=$(readlink "$LAST" 2>/dev/null)
+  if [ -n "$prev_target" ] && [ -f "$DIR/$prev_target" ]; then
+    ln -sf "$prev_target" "$LAST"
+    [ -n "$new_target" ] && [ "$new_target" != "$prev_target" ] && rm -f "$DIR/$new_target" 2>/dev/null
+    log "ROLLBACK: save rc=$rc produced $now panes; restored -> $prev_target"
+  else
+    log "WARN: save rc=$rc produced $now panes and no previous target to roll back to"
+  fi
+else
+  log "OK: save rc=$rc, kept small snapshot ($now panes)"
+fi
+exit $rc

@@ -10,6 +10,11 @@ has fewer panes than the snapshot (minus a tolerance), validates the result, rol
 back a broken one, and keeps a *golden* copy outside the plugin directory.
 Register it **after** `run tpm` so it replaces the plugin's own hooks.
 
+The same protection is available for tmux-resurrect + tmux-continuum through
+`contrib/resurrect/tmux-resurrect-safe-save`, a wrapper around resurrect's `save.sh`
+that skips regressive saves, rolls back broken snapshots and keeps a golden copy
+(see `contrib/resurrect/README.md` for the one-line continuum option).
+
 ## 2. Restore from inside tmux
 `restore.sh` finds the server via `$TMUX`. From the first terminal after a reboot
 `$TMUX` is empty, every call fails with "no server running" and you silently land in

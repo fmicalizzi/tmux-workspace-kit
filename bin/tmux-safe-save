@@ -8,9 +8,11 @@
 # Protections:
 #  1. Anti-regression: skip saving if the live session has materially fewer panes
 #     than the last snapshot.
-#  2. Post-save validation: if the new snapshot looks broken, roll back to the
-#     previous target and delete the broken file.
-#  3. Golden copy: healthy snapshots also refresh a copy outside the plugin dir.
+#  2. Post-save validation: if the new snapshot has 0 panes, or regresses sharply
+#     from a healthy previous snapshot, roll back to the previous target and
+#     delete the broken file. Legitimately small snapshots are kept.
+#  3. Golden copy: snapshots with >= MIN_HEALTHY panes also refresh a copy
+#     outside the plugin dir.
 #
 # Usage: tmux-safe-save [args…]   (passed through to save.sh, e.g. "quiet all")
 
@@ -43,8 +45,9 @@ count_snapshot() {
   echo "${n:-0}"
 }
 
+prev=$(count_snapshot "$LAST")
 if tmux has-session -t "$SESSION" 2>/dev/null; then
-  live=$(count_live); prev=$(count_snapshot "$LAST")
+  live=$(count_live)
   if [ "${prev:-0}" -gt "$MIN_HEALTHY" ] && [ "${live:-0}" -lt $((prev - TOLERANCE)) ]; then
     log "SKIP: live=$live < snapshot=$prev (protecting ${SESSION}_last)"
     exit 0
@@ -58,7 +61,7 @@ if tmux has-session -t "$SESSION" 2>/dev/null; then
   now=$(count_snapshot "$LAST")
   if [ "${now:-0}" -ge "$MIN_HEALTHY" ]; then
     cp -pL "$LAST" "$GOLDEN" 2>/dev/null && log "OK: save rc=$rc, golden refreshed ($now panes)"
-  else
+  elif [ "${now:-0}" -eq 0 ] || { [ "${prev:-0}" -gt "$MIN_HEALTHY" ] && [ "${now:-0}" -lt $((prev - TOLERANCE)) ]; }; then
     new_target=$(readlink "$LAST" 2>/dev/null)
     if [ -n "$prev_target" ] && [ -f "$STATE_DIR/$prev_target" ]; then
       ln -sf "$prev_target" "$LAST"
@@ -67,6 +70,8 @@ if tmux has-session -t "$SESSION" 2>/dev/null; then
     else
       log "WARN: save rc=$rc produced $now panes and no previous target to roll back to"
     fi
+  else
+    log "OK: save rc=$rc, kept small snapshot ($now panes)"
   fi
 fi
 exit $rc

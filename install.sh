@@ -2,6 +2,7 @@
 # Installs the kit. Idempotent. Does NOT touch your Claude settings and does NOT
 # start any background job unless asked.
 #   ./install.sh                 scripts + tmux.conf + TPM/plugins
+#   ./install.sh --yes           do not ask before replacing an existing ~/.tmux.conf
 #   ./install.sh --autosave      also install the 15-min autosave job (launchd/systemd)
 #   ./install.sh --claude        also link the Claude resume strategy into tmux-persist
 set -euo pipefail
@@ -10,9 +11,9 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN="$HOME/.local/bin"
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/tmux-workspace"
 TPM="$HOME/.tmux/plugins/tpm"
-AUTOSAVE=0; CLAUDE=0
+AUTOSAVE=0; CLAUDE=0; YES=0
 for a in "$@"; do
-  case "$a" in --autosave) AUTOSAVE=1;; --claude) CLAUDE=1;; *) echo "unknown option: $a"; exit 2;; esac
+  case "$a" in --autosave) AUTOSAVE=1;; --claude) CLAUDE=1;; --yes) YES=1;; *) echo "unknown option: $a"; exit 2;; esac
 done
 
 command -v tmux >/dev/null || { echo "tmux not found (brew install tmux / apt install tmux)"; exit 1; }
@@ -26,13 +27,27 @@ done
 echo "Scripts linked in $BIN (make sure it is on your PATH)"
 
 # ~/.tmux.conf: back up anything that isn't already our link
+SKIP_TMUX_CONF=0
 if [ -e "$HOME/.tmux.conf" ] || [ -L "$HOME/.tmux.conf" ]; then
   if [ "$(readlink "$HOME/.tmux.conf" 2>/dev/null)" != "$REPO/tmux.conf" ]; then
-    bak="$HOME/.tmux.conf.bak-$(date +%Y%m%d-%H%M%S)"; mv "$HOME/.tmux.conf" "$bak"
-    echo "Backed up existing config: $bak"
+    if [ "$YES" = 0 ]; then
+      echo "Will back up your existing $HOME/.tmux.conf and replace it with a symlink to $REPO/tmux.conf."
+      reply=""
+      read -r -p "Replace ~/.tmux.conf? [s/N] " reply || true
+      case "$reply" in
+        s|S|y|Y) ;;
+        *) echo "Keeping existing ~/.tmux.conf"; SKIP_TMUX_CONF=1;;
+      esac
+    fi
+    if [ "$SKIP_TMUX_CONF" = 0 ]; then
+      bak="$HOME/.tmux.conf.bak-$(date +%Y%m%d-%H%M%S)"; mv "$HOME/.tmux.conf" "$bak"
+      echo "Backed up existing config: $bak"
+    fi
   fi
 fi
-ln -sf "$REPO/tmux.conf" "$HOME/.tmux.conf"
+if [ "$SKIP_TMUX_CONF" = 0 ]; then
+  ln -sf "$REPO/tmux.conf" "$HOME/.tmux.conf"
+fi
 
 [ -d "$TPM" ] || git clone --depth 1 https://github.com/tmux-plugins/tpm "$TPM"
 "$TPM/bin/install_plugins"
@@ -68,5 +83,5 @@ if [ "$AUTOSAVE" = 1 ]; then
   esac
 fi
 
-tmux info >/dev/null 2>&1 && tmux source-file "$HOME/.tmux.conf" && echo "Reloaded running tmux server."
+[ "$SKIP_TMUX_CONF" = 0 ] && tmux info >/dev/null 2>&1 && tmux source-file "$HOME/.tmux.conf" && echo "Reloaded running tmux server."
 echo "Done. Start with: workspace"
