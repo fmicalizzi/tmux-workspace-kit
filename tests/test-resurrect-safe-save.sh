@@ -143,4 +143,43 @@ else
   ko "(d) small 3-pane save should be kept without ROLLBACK"
 fi
 
+# (e) outside the restore window, a smaller live session is saved (you closed something)
+rm -f "$LOG"
+start_session 3
+seed_snapshot 12
+prev="$(readlink "$RESURRECT_DIR/last")"
+WORKSPACE_GUARD_SECS=0 FAKE_PANES=3 "$SCRIPT" quiet all
+new_last="$(readlink "$RESURRECT_DIR/last")"
+if [ "$new_last" != "$prev" ] && [ "$(count_panes "$RESURRECT_DIR/$new_last")" = 3 ] \
+   && ! grep -q -e ' SKIP' -e ' ROLLBACK' "$LOG" 2>/dev/null; then
+  ok "(e) shrink outside the restore window is saved"
+else
+  ko "(e) shrink outside the restore window should be saved without SKIP/ROLLBACK"
+fi
+
+# (f) WORKSPACE_ALLOW_SHRINK=1 saves a smaller session even inside the window
+rm -f "$LOG"
+start_session 3
+seed_snapshot 12
+prev="$(readlink "$RESURRECT_DIR/last")"
+WORKSPACE_ALLOW_SHRINK=1 FAKE_PANES=3 "$SCRIPT" quiet all
+new_last="$(readlink "$RESURRECT_DIR/last")"
+if [ "$new_last" != "$prev" ] && [ "$(count_panes "$RESURRECT_DIR/$new_last")" = 3 ]; then
+  ok "(f) WORKSPACE_ALLOW_SHRINK=1 saves the smaller session"
+else
+  ko "(f) WORKSPACE_ALLOW_SHRINK=1 should save the smaller session"
+fi
+
+# (g) a 0-pane save is rolled back even outside the window
+rm -f "$LOG"
+start_session 3
+seed_snapshot 5
+prev="$(readlink "$RESURRECT_DIR/last")"
+WORKSPACE_GUARD_SECS=0 FAKE_PANES=0 "$SCRIPT" quiet all
+if [ "$(readlink "$RESURRECT_DIR/last")" = "$prev" ] && grep -q ' ROLLBACK' "$LOG" 2>/dev/null; then
+  ok "(g) empty save is always rolled back"
+else
+  ko "(g) empty save should be rolled back even outside the window"
+fi
+
 exit "$fail"

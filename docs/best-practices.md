@@ -7,7 +7,10 @@ Hooks that call the plugin's `save.sh` directly will happily save whatever is al
 After a rough boot your session may be a 4-window fallback; the next detach then
 replaces your 30-pane snapshot. `tmux-safe-save` skips the save when the live session
 has fewer panes than the snapshot (minus a tolerance), validates the result, rolls
-back a broken one, and keeps a *golden* copy outside the plugin directory.
+back a broken one, and keeps a *golden* copy outside the plugin directory. These
+guards only apply in the restore window (the first `WORKSPACE_GUARD_SECS`, 30 min,
+after the server starts): later, closing windows is legitimate and must be saved,
+or the guard would block every save from then on.
 Register it **after** `run tpm` so it replaces the plugin's own hooks.
 
 The same protection is available for tmux-resurrect + tmux-continuum through

@@ -7,6 +7,11 @@
 #  2. Post-save validation: if the new snapshot has 0 panes, or regresses sharply
 #     from a healthy previous snapshot, restore `last` to the previous target and
 #     delete the broken file. Legitimately small snapshots are kept.
+#  Both 1 and 2 only act inside the restore window: the first WORKSPACE_GUARD_SECS
+#  (default 1800) after the tmux server started, when a broken restore leaves an
+#  incomplete session. Later, fewer panes means you closed something: it is saved.
+#  WORKSPACE_ALLOW_SHRINK=1 skips the window check (for scripted closes). A save
+#  that produces 0 panes is always rolled back.
 #  3. Golden copy: snapshots with >= MIN_HEALTHY panes refresh a copy outside
 #     @resurrect-dir.
 #
@@ -20,6 +25,7 @@ CONF="${XDG_CONFIG_HOME:-$HOME/.config}/tmux-workspace"
 TMUX_CMD="${TMUX_CMD:-tmux}"
 MIN_HEALTHY="${WORKSPACE_MIN_HEALTHY:-8}"
 TOLERANCE="${WORKSPACE_TOLERANCE:-2}"
+GUARD_SECS="${WORKSPACE_GUARD_SECS:-1800}"
 LOG="${XDG_DATA_HOME:-$HOME/.local/share}/tmux/resurrect-safe-save.log"
 GOLDEN="${WORKSPACE_GOLDEN_RESURRECT:-${XDG_DATA_HOME:-$HOME/.local/share}/tmux/resurrect-golden.txt}"
 SAVE="${RESURRECT_SAVE:-$HOME/.tmux/plugins/tmux-resurrect/scripts/save.sh}"
@@ -70,11 +76,21 @@ count_panes_file() {
   echo "${n:-0}"
 }
 
+
+# True while the restore window is open (server started recently) and no override.
+in_guard() {
+  local start
+  [ "${WORKSPACE_ALLOW_SHRINK:-0}" = 1 ] && return 1
+  start=$($TMUX_CMD display-message -p '#{start_time}' 2>/dev/null)
+  [ -n "$start" ] || return 0
+  [ $(( $(date +%s) - start )) -lt "$GUARD_SECS" ]
+}
+
 prev_target=$(readlink "$LAST" 2>/dev/null)
 prev=$(count_panes_file "$(last_file)")
 live=$($TMUX_CMD list-panes -a 2>/dev/null | wc -l | tr -d ' ')
 
-if [ "${prev:-0}" -gt "$MIN_HEALTHY" ] && [ "${live:-0}" -lt $((prev - TOLERANCE)) ]; then
+if in_guard && [ "${prev:-0}" -gt "$MIN_HEALTHY" ] && [ "${live:-0}" -lt $((prev - TOLERANCE)) ]; then
   log "SKIP: live=$live < snapshot=$prev (protecting last)"
   exit 0
 fi
@@ -84,7 +100,7 @@ fi
 now=$(count_panes_file "$(last_file)")
 if [ "${now:-0}" -ge "$MIN_HEALTHY" ]; then
   cp -pL "$LAST" "$GOLDEN" 2>/dev/null && log "OK: save rc=$rc, golden refreshed ($now panes)"
-elif [ "${now:-0}" -eq 0 ] || { [ "${prev:-0}" -gt "$MIN_HEALTHY" ] && [ "${now:-0}" -lt $((prev - TOLERANCE)) ]; }; then
+elif [ "${now:-0}" -eq 0 ] || { in_guard && [ "${prev:-0}" -gt "$MIN_HEALTHY" ] && [ "${now:-0}" -lt $((prev - TOLERANCE)) ]; }; then
   new_target=$(readlink "$LAST" 2>/dev/null)
   if [ -n "$prev_target" ] && [ -f "$DIR/$prev_target" ]; then
     ln -sf "$prev_target" "$LAST"
@@ -94,6 +110,6 @@ elif [ "${now:-0}" -eq 0 ] || { [ "${prev:-0}" -gt "$MIN_HEALTHY" ] && [ "${now:
     log "WARN: save rc=$rc produced $now panes and no previous target to roll back to"
   fi
 else
-  log "OK: save rc=$rc, kept small snapshot ($now panes)"
+  log "OK: save rc=$rc, kept snapshot ($now panes, previous $prev)"
 fi
 exit $rc

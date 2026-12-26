@@ -64,7 +64,8 @@ If you use the tmux-resurrect wrapper in `contrib/resurrect/`, its log is
 
 ## How to recover
 
-- **A save was skipped (`SKIP` in `safe-save.log`):** the live session has
+- **A save was skipped (`SKIP` in `safe-save.log`):** during the restore window
+  (first `WORKSPACE_GUARD_SECS` after the server started), the live session has
   fewer panes than the stored snapshot minus `WORKSPACE_TOLERANCE`. Restore the
   session or close panes intentionally; only lower `WORKSPACE_MIN_HEALTHY` /
   `WORKSPACE_TOLERANCE` in `workspace.env` if your normal workspace is smaller.

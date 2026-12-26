@@ -7,6 +7,12 @@ with the same protections `bin/tmux-safe-save` gives to tmux-persist:
   than `WORKSPACE_MIN_HEALTHY` (8) panes and the live server
   (`tmux list-panes -a | wc -l`) has fewer than snapshot − `WORKSPACE_TOLERANCE`
   (2), the save is skipped and `SKIP` is logged.
+- **Restore window:** the anti-regression and regression rollback only act during
+  the first `WORKSPACE_GUARD_SECS` (1800) seconds after the tmux server started,
+  when a broken restore leaves an incomplete session. After that, fewer panes means
+  you closed windows on purpose and the save goes through.
+  `WORKSPACE_ALLOW_SHRINK=1` skips the window check for scripted closes. A save
+  with 0 panes is always rolled back.
 - **Post-save validation:** if the new snapshot has at least `MIN_HEALTHY` panes,
   a copy of the real file is written to
   `WORKSPACE_GOLDEN_RESURRECT` (default `~/.local/share/tmux/resurrect-golden.txt`).

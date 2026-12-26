@@ -11,6 +11,11 @@
 #  2. Post-save validation: if the new snapshot has 0 panes, or regresses sharply
 #     from a healthy previous snapshot, roll back to the previous target and
 #     delete the broken file. Legitimately small snapshots are kept.
+#  Both 1 and 2 only act inside the restore window: the first WORKSPACE_GUARD_SECS
+#  (default 1800) after the tmux server started, when a broken restore leaves an
+#  incomplete session. Later, fewer panes means you closed something: it is saved.
+#  WORKSPACE_ALLOW_SHRINK=1 skips the window check (for scripted closes). A save
+#  that produces 0 panes is always rolled back.
 #  3. Golden copy: snapshots with >= MIN_HEALTHY panes also refresh a copy
 #     outside the plugin dir.
 #
@@ -28,6 +33,7 @@ PLUGIN_SAVE="${PERSIST_PLUGIN_DIR:-$HOME/.tmux/plugins/tmux-persist}/scripts/sav
 LOG="${XDG_DATA_HOME:-$HOME/.local/share}/tmux/safe-save.log"
 MIN_HEALTHY="${WORKSPACE_MIN_HEALTHY:-8}"
 TOLERANCE="${WORKSPACE_TOLERANCE:-2}"
+GUARD_SECS="${WORKSPACE_GUARD_SECS:-1800}"
 LAST="$STATE_DIR/${SESSION}_last"
 
 mkdir -p "$(dirname "$LOG")" "$(dirname "$GOLDEN")" 2>/dev/null
@@ -45,10 +51,20 @@ count_snapshot() {
   echo "${n:-0}"
 }
 
+
+# True while the restore window is open (server started recently) and no override.
+in_guard() {
+  local start
+  [ "${WORKSPACE_ALLOW_SHRINK:-0}" = 1 ] && return 1
+  start=$(tmux display-message -p '#{start_time}' 2>/dev/null)
+  [ -n "$start" ] || return 0
+  [ $(( $(date +%s) - start )) -lt "$GUARD_SECS" ]
+}
+
 prev=$(count_snapshot "$LAST")
 if tmux has-session -t "$SESSION" 2>/dev/null; then
   live=$(count_live)
-  if [ "${prev:-0}" -gt "$MIN_HEALTHY" ] && [ "${live:-0}" -lt $((prev - TOLERANCE)) ]; then
+  if in_guard && [ "${prev:-0}" -gt "$MIN_HEALTHY" ] && [ "${live:-0}" -lt $((prev - TOLERANCE)) ]; then
     log "SKIP: live=$live < snapshot=$prev (protecting ${SESSION}_last)"
     exit 0
   fi
@@ -61,7 +77,7 @@ if tmux has-session -t "$SESSION" 2>/dev/null; then
   now=$(count_snapshot "$LAST")
   if [ "${now:-0}" -ge "$MIN_HEALTHY" ]; then
     cp -pL "$LAST" "$GOLDEN" 2>/dev/null && log "OK: save rc=$rc, golden refreshed ($now panes)"
-  elif [ "${now:-0}" -eq 0 ] || { [ "${prev:-0}" -gt "$MIN_HEALTHY" ] && [ "${now:-0}" -lt $((prev - TOLERANCE)) ]; }; then
+  elif [ "${now:-0}" -eq 0 ] || { in_guard && [ "${prev:-0}" -gt "$MIN_HEALTHY" ] && [ "${now:-0}" -lt $((prev - TOLERANCE)) ]; }; then
     new_target=$(readlink "$LAST" 2>/dev/null)
     if [ -n "$prev_target" ] && [ -f "$STATE_DIR/$prev_target" ]; then
       ln -sf "$prev_target" "$LAST"
@@ -71,7 +87,7 @@ if tmux has-session -t "$SESSION" 2>/dev/null; then
       log "WARN: save rc=$rc produced $now panes and no previous target to roll back to"
     fi
   else
-    log "OK: save rc=$rc, kept small snapshot ($now panes)"
+    log "OK: save rc=$rc, kept snapshot ($now panes, previous $prev)"
   fi
 fi
 exit $rc
