@@ -34,6 +34,10 @@ Configuration is optional: copy `config/workspace.env.example` to
 Executable `*.sh` files in `~/.config/tmux-workspace/hooks.d/` run before attaching —
 handy for starting background sessions.
 
+Machine-specific tmux settings (your own prefix, `pane-base-index`, status bar, shell
+path, …) go in `~/.tmux.local.conf`. It is loaded last, so it overrides the kit, and it
+survives reinstalls and updates of `tmux.conf`. The file is optional.
+
 ## Claude Code resume (optional)
 
 1. `./install.sh --claude`
